@@ -4,7 +4,6 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>strngr.tv - talk to random people</title>
-  <script src="https://unpkg.com/peerjs@1.5.5/dist/peerjs.min.js"></script>
   <style>
     :root {
       --bg: #efede6;
@@ -408,7 +407,7 @@
         </svg>
         <span class="logo-text"><span class="main-word">strngr</span><span class="tld-word">.tv</span></span>
       </div>
-      <div class="tagline-small">p2p webcam &amp; text roulette</div>
+      <div class="tagline-small">webrtc webcam &amp; text roulette</div>
       <div class="nav-tabs">
         <button type="button" class="tab active" id="navHome">Home</button>
         <button type="button" class="tab" id="navChat">Chat Room</button>
@@ -499,7 +498,10 @@
   </section>
 
   <script>
-    const ICE_CONFIG = {
+    // =========================================================================
+    // ZERO-DEPENDENCY MQTT-OVER-WEBSOCKETS + NATIVE RTCPeerConnection SIGNALING
+    // =========================================================================
+    const RTC_CONFIG = {
       iceServers: [
         { urls: "stun:stun.l.google.com:19302" },
         { urls: "stun:stun1.l.google.com:19302" },
@@ -507,9 +509,211 @@
       ]
     };
 
-    const SLOTS_1V1 = 8;
-    const SLOTS_GROUP = 6;
+    const MQTT_URLS = [
+      "wss://broker.emqx.io:8084/mqtt",
+      "wss://broker.hivemq.com:8884/mqtt"
+    ];
 
+    const TOPIC_PREFIX = "strngr_tv_v3/";
+    const CLIENT_ID = "strngr_" + Math.random().toString(36).slice(2, 11);
+    const localBus = ("BroadcastChannel" in window) ? new BroadcastChannel("strngr-tv-bus") : null;
+
+    // Minimal MQTT 3.1.1 packet encoder/decoder over WebSocket
+    function encodeString(s) {
+      const b = new TextEncoder().encode(s);
+      const out = new Uint8Array(2 + b.length);
+      out[0] = (b.length >> 8) & 0xff;
+      out[1] = b.length & 0xff;
+      out.set(b, 2);
+      return out;
+    }
+
+    function encodeRemainingLength(len) {
+      const bytes = [];
+      do {
+        let encoded = len % 128;
+        len = Math.floor(len / 128);
+        if (len > 0) encoded |= 128;
+        bytes.push(encoded);
+      } while (len > 0);
+      return new Uint8Array(bytes);
+    }
+
+    function buildConnectPacket(clientId) {
+      const proto = encodeString("MQTT");
+      const ver = new Uint8Array([4]); // MQTT 3.1.1
+      const flags = new Uint8Array([0x02]); // Clean session
+      const keepAlive = new Uint8Array([0x00, 0x3c]); // 60s
+      const cid = encodeString(clientId);
+      const vh = new Uint8Array(proto.length + ver.length + flags.length + keepAlive.length + cid.length);
+      let o = 0;
+      vh.set(proto, o); o += proto.length;
+      vh.set(ver, o); o += ver.length;
+      vh.set(flags, o); o += flags.length;
+      vh.set(keepAlive, o); o += keepAlive.length;
+      vh.set(cid, o);
+      const rl = encodeRemainingLength(vh.length);
+      const pkt = new Uint8Array(1 + rl.length + vh.length);
+      pkt[0] = 0x10;
+      pkt.set(rl, 1);
+      pkt.set(vh, 1 + rl.length);
+      return pkt;
+    }
+
+    function buildSubscribePacket(topic, packetId = 1) {
+      const t = encodeString(topic);
+      const vh = new Uint8Array(2 + t.length + 1);
+      vh[0] = (packetId >> 8) & 0xff;
+      vh[1] = packetId & 0xff;
+      vh.set(t, 2);
+      vh[2 + t.length] = 0x00; // QoS 0
+      const rl = encodeRemainingLength(vh.length);
+      const pkt = new Uint8Array(1 + rl.length + vh.length);
+      pkt[0] = 0x82;
+      pkt.set(rl, 1);
+      pkt.set(vh, 1 + rl.length);
+      return pkt;
+    }
+
+    function buildPublishPacket(topic, payloadStr) {
+      const t = encodeString(topic);
+      const payload = new TextEncoder().encode(payloadStr);
+      const vh = new Uint8Array(t.length + payload.length);
+      vh.set(t, 0);
+      vh.set(payload, t.length);
+      const rl = encodeRemainingLength(vh.length);
+      const pkt = new Uint8Array(1 + rl.length + vh.length);
+      pkt[0] = 0x30; // PUBLISH QoS 0
+      pkt.set(rl, 1);
+      pkt.set(vh, 1 + rl.length);
+      return pkt;
+    }
+
+    function parseMqttPackets(buf, onPublish) {
+      let i = 0;
+      while (i < buf.length) {
+        if (buf.length - i < 2) break;
+        const typeByte = buf[i];
+        let multiplier = 1;
+        let remLen = 0;
+        let lenBytes = 0;
+        let validLen = false;
+
+        for (let k = 1; k <= 4 && i + k < buf.length; k++) {
+          const encoded = buf[i + k];
+          remLen += (encoded & 127) * multiplier;
+          multiplier *= 128;
+          lenBytes = k;
+          if ((encoded & 128) === 0) {
+            validLen = true;
+            break;
+          }
+        }
+        if (!validLen) break;
+        const totalSize = 1 + lenBytes + remLen;
+        if (buf.length - i < totalSize) break;
+
+        const bodyStart = i + 1 + lenBytes;
+        const pktType = (typeByte >> 4) & 0x0f;
+        if (pktType === 3 && remLen >= 2) {
+          const topicLen = (buf[bodyStart] << 8) | buf[bodyStart + 1];
+          const topicStr = new TextDecoder().decode(buf.slice(bodyStart + 2, bodyStart + 2 + topicLen));
+          const payloadStr = new TextDecoder().decode(buf.slice(bodyStart + 2 + topicLen, i + totalSize));
+          onPublish(topicStr, payloadStr);
+        }
+        i += totalSize;
+      }
+      return buf.slice(i);
+    }
+
+    class SignalClient {
+      constructor(onMessage) {
+        this.onMessage = onMessage;
+        this.ws = null;
+        this.buf = new Uint8Array(0);
+        this.topics = new Set();
+        this.connected = false;
+        this.closed = false;
+        this.pingTimer = null;
+      }
+
+      connect(urlIdx = 0) {
+        if (this.closed) return;
+        const url = MQTT_URLS[urlIdx % MQTT_URLS.length];
+        try {
+          this.ws = new WebSocket(url, ["mqtt"]);
+          this.ws.binaryType = "arraybuffer";
+        } catch {
+          this.connect(urlIdx + 1);
+          return;
+        }
+
+        this.ws.onopen = () => {
+          this.ws.send(buildConnectPacket(CLIENT_ID));
+          this.connected = true;
+          for (const t of this.topics) {
+            this.ws.send(buildSubscribePacket(t));
+          }
+          this.pingTimer = setInterval(() => {
+            if (this.ws && this.ws.readyState === WebSocket.OPEN) {
+              this.ws.send(new Uint8Array([0xc0, 0x00])); // PINGREQ
+            }
+          }, 25000);
+        };
+
+        this.ws.onmessage = (ev) => {
+          const chunk = new Uint8Array(ev.data);
+          const merged = new Uint8Array(this.buf.length + chunk.length);
+          merged.set(this.buf, 0);
+          merged.set(chunk, this.buf.length);
+          this.buf = parseMqttPackets(merged, (topic, payload) => {
+            try {
+              this.onMessage(topic, JSON.parse(payload));
+            } catch {}
+          });
+        };
+
+        this.ws.onclose = () => {
+          clearInterval(this.pingTimer);
+          this.connected = false;
+          if (!this.closed) {
+            setTimeout(() => this.connect(urlIdx + 1), 1200);
+          }
+        };
+
+        this.ws.onerror = () => {
+          if (this.ws) {
+            try { this.ws.close(); } catch {}
+          }
+        };
+      }
+
+      subscribe(topic) {
+        this.topics.add(topic);
+        if (this.ws && this.ws.readyState === WebSocket.OPEN) {
+          this.ws.send(buildSubscribePacket(topic));
+        }
+      }
+
+      publish(topic, data) {
+        if (this.ws && this.ws.readyState === WebSocket.OPEN) {
+          this.ws.send(buildPublishPacket(topic, JSON.stringify(data)));
+        }
+      }
+
+      close() {
+        this.closed = true;
+        clearInterval(this.pingTimer);
+        if (this.ws) {
+          try { this.ws.close(); } catch {}
+          this.ws = null;
+        }
+      }
+    }
+
+    // =========================================================================
+    // UI & APP STATE
+    // =========================================================================
     const navHome = document.getElementById("navHome");
     const navChat = document.getElementById("navChat");
     const brandHome = document.getElementById("brandHome");
@@ -545,9 +749,10 @@
     let sharingScreen = false;
     let muted = false;
 
-    let lobbyPeer = null;
-    let sessionPeer = null;
-    const peers = new Map();
+    let signal = null;
+    let searchInterval = null;
+    let localPairedId = null;
+    const rtcPeers = new Map(); // remoteId -> { pc, dc, name, cardEl, vidEl, tagEl }
 
     function getNick() {
       return nickInput.value.trim() || "Stranger";
@@ -567,7 +772,7 @@
         chatView.style.display = "none";
         navHome.classList.add("active");
         navChat.classList.remove("active");
-        try { stopAll(); } catch (err) { console.error(err); }
+        stopAll();
       } else {
         syncNickDisplay();
         chatView.style.display = "flex";
@@ -582,8 +787,7 @@
     navChat.addEventListener("click", () => openTab("chat"));
 
     function nowStamp() {
-      const d = new Date();
-      return d.toTimeString().slice(0, 5);
+      return new Date().toTimeString().slice(0, 5);
     }
 
     function addSysLine(text) {
@@ -628,18 +832,17 @@
         localVideo.srcObject = camStream;
         return true;
       } catch {
-        addSysLine("No camera/mic found or permission blocked — you can still text or share screen.");
+        addSysLine("No camera/mic found or blocked — text & screen share still work.");
         return false;
       }
     }
 
     async function swapVideoTrack(newTrack) {
-      for (const [, entry] of peers) {
-        if (entry.call && entry.call.peerConnection) {
-          const sender = entry.call.peerConnection
-            .getSenders()
-            .find((s) => s.track && s.track.kind === "video");
-          if (sender) await sender.replaceTrack(newTrack);
+      for (const [, p] of rtcPeers) {
+        if (!p.pc) continue;
+        const sender = p.pc.getSenders().find((s) => s.track && s.track.kind === "video");
+        if (sender) {
+          try { await sender.replaceTrack(newTrack); } catch {}
         }
       }
     }
@@ -722,102 +925,272 @@
       }
     }
 
-    function dropPeers() {
-      for (const [, p] of peers) {
-        if (p.conn) p.conn.close();
-        if (p.call) p.call.close();
+    function dropConnections() {
+      clearInterval(searchInterval);
+      searchInterval = null;
+
+      if (localPairedId && localBus) {
+        localBus.postMessage({ type: "tab-leave", from: CLIENT_ID, to: localPairedId });
+      }
+      localPairedId = null;
+
+      for (const [, p] of rtcPeers) {
+        if (p.dc) { try { p.dc.close(); } catch {} }
+        if (p.pc) { try { p.pc.close(); } catch {} }
         if (p.cardEl) p.cardEl.remove();
       }
-      peers.clear();
-      if (lobbyPeer) { lobbyPeer.destroy(); lobbyPeer = null; }
-      if (sessionPeer) { sessionPeer.destroy(); sessionPeer = null; }
+      rtcPeers.clear();
+
+      if (signal) {
+        signal.close();
+        signal = null;
+      }
       remoteVideo.srcObject = null;
       setInputReady(false);
     }
 
     function stopAll() {
-      dropPeers();
+      dropConnections();
       state = "IDLE";
       actionBtn.textContent = "Start";
       actionBtn.className = "retro-btn btn-cyan";
     }
 
-    // ==========================================
-    // 1-ON-1 MATCHMAKING (SINGLE PEER PER SEARCH)
-    // ==========================================
-    function slotIdFor(gMe, gWant, idx) {
-      return `strngr-1v1-${gMe}-${gWant}-s${idx % SLOTS_1V1}`;
+    // =========================================================================
+    // SAME-BROWSER TAB FAST PATH
+    // =========================================================================
+    function genderCompatible(aMe, aWant, bMe, bWant) {
+      return (aWant === "any" || bMe === "any" || aWant === bMe) &&
+             (bWant === "any" || aMe === "any" || bWant === aMe);
     }
 
-    function compatibleTargets() {
-      const me = myGender.value;
-      const want = wantGender.value;
-      const all = ["any", "m", "f", "nb"];
-      const ids = [];
+    function connectSameTab(otherId, otherName) {
+      clearInterval(searchInterval);
+      localPairedId = otherId;
+      state = "CONNECTED";
+      actionBtn.textContent = "Next (Esc)";
+      actionBtn.className = "retro-btn btn-neutral";
+      remoteMsg.style.display = "none";
+      setInputReady(true);
+      chatLog.innerHTML = "";
+      remoteTag.textContent = otherName || "Stranger";
+      addSysLine(`Connected with ${otherName || "Stranger"} (same browser).`);
 
-      for (const hG of all) {
-        if (!(want === "any" || hG === "any" || want === hG)) continue;
-        for (const hW of all) {
-          if (!(hW === "any" || me === "any" || hW === me)) continue;
-          for (let i = 0; i < SLOTS_1V1; i++) {
-            ids.push(slotIdFor(hG, hW, i));
+      const out = outboundStream();
+      if (out && out.getTracks().length > 0) {
+        remoteVideo.srcObject = out;
+      } else {
+        remoteMsg.style.display = "block";
+        remoteMsg.textContent = "Connected (text chat active)";
+      }
+    }
+
+    if (localBus) {
+      localBus.onmessage = (ev) => {
+        const m = ev.data;
+        if (!m || m.from === CLIENT_ID) return;
+
+        if (m.type === "tab-looking" && mode === "1v1" && state === "SEARCHING") {
+          if (genderCompatible(myGender.value, wantGender.value, m.myG, m.wantG)) {
+            localBus.postMessage({ type: "tab-matched", from: CLIENT_ID, to: m.from, name: getNick() });
+            connectSameTab(m.from, m.name);
           }
+        } else if (m.type === "tab-matched" && m.to === CLIENT_ID && mode === "1v1" && state === "SEARCHING") {
+          connectSameTab(m.from, m.name);
+        } else if (m.type === "tab-chat" && m.to === localPairedId && state === "CONNECTED") {
+          addChatLine(m.name || "Stranger", m.text, false);
+        } else if (m.type === "tab-leave" && m.from === localPairedId && state === "CONNECTED") {
+          addSysLine("Stranger disconnected.");
+          remoteMsg.textContent = "Stranger left.";
+          remoteMsg.style.display = "block";
+          localPairedId = null;
+          remoteVideo.srcObject = null;
+          setInputReady(false);
+          state = "IDLE";
+          actionBtn.textContent = "New Chat";
+          actionBtn.className = "retro-btn btn-cyan";
+        }
+      };
+    }
+
+    // =========================================================================
+    // NATIVE RTCPeerConnection + MQTT SIGNALING
+    // =========================================================================
+    function createRtcEntry(remoteId, isInitiator) {
+      const pc = new RTCPeerConnection(RTC_CONFIG);
+      let cardEl = null, vidEl = null, tagEl = null;
+
+      if (mode === "group") {
+        cardEl = document.createElement("div");
+        cardEl.className = "cam-frame group-extra-cam";
+        vidEl = document.createElement("video");
+        vidEl.autoplay = true;
+        vidEl.playsInline = true;
+        tagEl = document.createElement("div");
+        tagEl.className = "nametag";
+        tagEl.textContent = "Joining...";
+        cardEl.appendChild(vidEl);
+        cardEl.appendChild(tagEl);
+        camStrip.appendChild(cardEl);
+      }
+
+      const entry = { pc, dc: null, name: "Stranger", cardEl, vidEl, tagEl };
+      rtcPeers.set(remoteId, entry);
+
+      const stream = outboundStream();
+      if (stream) {
+        for (const track of stream.getTracks()) {
+          pc.addTrack(track, stream);
         }
       }
-      return ids;
-    }
 
-    function hook1v1Peer(peerId, conn, call) {
-      const entry = { conn, call, name: "Stranger" };
-      peers.set(peerId, entry);
+      pc.ontrack = (ev) => {
+        const s = (ev.streams && ev.streams[0]) || new MediaStream([ev.track]);
+        if (mode === "1v1") {
+          remoteVideo.srcObject = s;
+        } else if (vidEl) {
+          vidEl.srcObject = s;
+        }
+      };
 
-      if (conn) {
-        conn.on("open", () => {
-          state = "CONNECTED";
-          actionBtn.textContent = "Next (Esc)";
-          actionBtn.className = "retro-btn btn-neutral";
-          remoteMsg.style.display = "none";
-          setInputReady(true);
-          chatLog.innerHTML = "";
-          conn.send({ type: "hello", name: getNick() });
-          addSysLine("You're connected! Say hi.");
-        });
+      pc.onicecandidate = (ev) => {
+        if (ev.candidate && signal) {
+          signal.publish(TOPIC_PREFIX + "sig/" + remoteId, {
+            kind: "ice",
+            from: CLIENT_ID,
+            candidate: ev.candidate
+          });
+        }
+      };
 
-        conn.on("data", (d) => {
-          if (!d) return;
-          if (d.type === "hello") {
-            entry.name = d.name || "Stranger";
-            remoteTag.textContent = entry.name;
-            addSysLine(`Chatting with ${entry.name}.`);
-          } else if (d.type === "chat") {
-            addChatLine(entry.name, d.text, false);
-          }
-        });
-
-        conn.on("close", () => {
-          if (state === "CONNECTED" || state === "CONFIRM_NEXT") {
+      pc.onconnectionstatechange = () => {
+        if (pc.connectionState === "disconnected" || pc.connectionState === "failed" || pc.connectionState === "closed") {
+          if (mode === "1v1" && (state === "CONNECTED" || state === "CONFIRM_NEXT")) {
             addSysLine(`${entry.name} disconnected.`);
             remoteMsg.textContent = `${entry.name} left.`;
             remoteMsg.style.display = "block";
-            dropPeers();
+            dropConnections();
             state = "IDLE";
             actionBtn.textContent = "New Chat";
             actionBtn.className = "retro-btn btn-cyan";
+          } else if (mode === "group" && rtcPeers.has(remoteId)) {
+            addSysLine(`${entry.name} left.`);
+            if (entry.cardEl) entry.cardEl.remove();
+            rtcPeers.delete(remoteId);
           }
-        });
+        }
+      };
+
+      const wireDataChannel = (dc) => {
+        entry.dc = dc;
+        dc.onopen = () => {
+          dc.send(JSON.stringify({ type: "hello", name: getNick() }));
+          if (mode === "1v1") {
+            clearInterval(searchInterval);
+            state = "CONNECTED";
+            actionBtn.textContent = "Next (Esc)";
+            actionBtn.className = "retro-btn btn-neutral";
+            remoteMsg.style.display = "none";
+            setInputReady(true);
+            chatLog.innerHTML = "";
+            addSysLine("You're connected! Say hi.");
+          }
+        };
+        dc.onmessage = (ev) => {
+          try {
+            const msg = JSON.parse(ev.data);
+            if (msg.type === "hello") {
+              entry.name = msg.name || "Stranger";
+              if (mode === "1v1") {
+                remoteTag.textContent = entry.name;
+                addSysLine(`Chatting with ${entry.name}.`);
+              } else if (entry.tagEl) {
+                entry.tagEl.textContent = entry.name;
+                addSysLine(`${entry.name} joined the group.`);
+              }
+            } else if (msg.type === "chat") {
+              addChatLine(entry.name, msg.text, false);
+            }
+          } catch {}
+        };
+      };
+
+      if (isInitiator) {
+        wireDataChannel(pc.createDataChannel("chat"));
+      } else {
+        pc.ondatachannel = (ev) => wireDataChannel(ev.channel);
       }
 
-      if (call) {
-        entry.call = call;
-        call.on("stream", (stream) => {
-          remoteVideo.srcObject = stream;
+      return entry;
+    }
+
+    async function handleSignalPacket(msg) {
+      if (!msg || msg.from === CLIENT_ID) return;
+
+      if (msg.kind === "seek" && mode === "1v1" && state === "SEARCHING") {
+        if (genderCompatible(myGender.value, wantGender.value, msg.myG, msg.wantG)) {
+          // Deterministic tie-breaker so only one side sends offer
+          if (CLIENT_ID > msg.from) {
+            clearInterval(searchInterval);
+            const entry = createRtcEntry(msg.from, true);
+            const offer = await entry.pc.createOffer();
+            await entry.pc.setLocalDescription(offer);
+            signal.publish(TOPIC_PREFIX + "sig/" + msg.from, {
+              kind: "offer",
+              from: CLIENT_ID,
+              sdp: entry.pc.localDescription
+            });
+          }
+        }
+      } else if (msg.kind === "offer" && mode === "1v1" && state === "SEARCHING") {
+        clearInterval(searchInterval);
+        const entry = createRtcEntry(msg.from, false);
+        await entry.pc.setRemoteDescription(new RTCSessionDescription(msg.sdp));
+        const answer = await entry.pc.createAnswer();
+        await entry.pc.setLocalDescription(answer);
+        signal.publish(TOPIC_PREFIX + "sig/" + msg.from, {
+          kind: "answer",
+          from: CLIENT_ID,
+          sdp: entry.pc.localDescription
         });
+      } else if (msg.kind === "group-ping" && mode === "group" && state === "CONNECTED") {
+        if (rtcPeers.size < 3 && !rtcPeers.has(msg.from)) {
+          const entry = createRtcEntry(msg.from, true);
+          const offer = await entry.pc.createOffer();
+          await entry.pc.setLocalDescription(offer);
+          signal.publish(TOPIC_PREFIX + "sig/" + msg.from, {
+            kind: "offer",
+            from: CLIENT_ID,
+            sdp: entry.pc.localDescription
+          });
+        }
+      } else if (msg.kind === "offer" && mode === "group" && state === "CONNECTED") {
+        if (rtcPeers.size >= 3 && !rtcPeers.has(msg.from)) return;
+        const entry = rtcPeers.get(msg.from) || createRtcEntry(msg.from, false);
+        await entry.pc.setRemoteDescription(new RTCSessionDescription(msg.sdp));
+        const answer = await entry.pc.createAnswer();
+        await entry.pc.setLocalDescription(answer);
+        signal.publish(TOPIC_PREFIX + "sig/" + msg.from, {
+          kind: "answer",
+          from: CLIENT_ID,
+          sdp: entry.pc.localDescription
+        });
+      } else if (msg.kind === "answer") {
+        const entry = rtcPeers.get(msg.from);
+        if (entry && entry.pc) {
+          await entry.pc.setRemoteDescription(new RTCSessionDescription(msg.sdp));
+        }
+      } else if (msg.kind === "ice" && msg.candidate) {
+        const entry = rtcPeers.get(msg.from);
+        if (entry && entry.pc) {
+          try { await entry.pc.addIceCandidate(new RTCIceCandidate(msg.candidate)); } catch {}
+        }
       }
     }
 
     async function begin1v1() {
       mode = "1v1";
-      dropPeers();
+      dropConnections();
       resetGridUI();
       state = "SEARCHING";
       actionBtn.textContent = "Stop";
@@ -827,283 +1200,85 @@
 
       await grabCamera();
 
-      if (typeof Peer === "undefined") {
-        addSysLine("PeerJS failed to load — check your internet connection.");
-        return;
-      }
-
-      // Create ONE caller peer first and try connecting to compatible host slots
-      sessionPeer = new Peer({ config: ICE_CONFIG });
-      let startedSearch = false;
-
-      sessionPeer.on("error", (err) => {
-        if (err && err.type === "peer-unavailable") return;
-        addSysLine(`Signaling notice (${err.type || "error"}) — retrying...`);
-      });
-
-      sessionPeer.on("open", () => {
-        if (startedSearch || state !== "SEARCHING") return;
-        startedSearch = true;
-
-        const candidates = compatibleTargets().sort(() => Math.random() - 0.5);
-        tryConnectList(candidates, 0);
-      });
-    }
-
-    function tryConnectList(list, idx) {
-      if (state !== "SEARCHING" || !sessionPeer || sessionPeer.destroyed) return;
-
-      // Checked compatible slots -> host our own slot and wait for someone to connect
-      if (idx >= list.length) {
-        host1v1Slot(0);
-        return;
-      }
-
-      const targetId = list[idx];
-      const conn = sessionPeer.connect(targetId, { reliable: true });
-      let matched = false;
-
-      const timer = setTimeout(() => {
-        if (!matched && state === "SEARCHING") {
-          try { conn.close(); } catch {}
-          tryConnectList(list, idx + 1);
-        }
-      }, 1500);
-
-      conn.on("open", () => {
-        if (matched || state !== "SEARCHING") return;
-        matched = true;
-        clearTimeout(timer);
-        const call = sessionPeer.call(targetId, outboundStream());
-        hook1v1Peer(targetId, conn, call);
-      });
-
-      conn.on("error", () => {
-        if (!matched && state === "SEARCHING") {
-          clearTimeout(timer);
-          tryConnectList(list, idx + 1);
-        }
-      });
-    }
-
-    function host1v1Slot(idx) {
-      if (state !== "SEARCHING") return;
-      if (lobbyPeer) { lobbyPeer.destroy(); lobbyPeer = null; }
-
-      const mySlotId = slotIdFor(myGender.value, wantGender.value, idx);
-      const p = new Peer(mySlotId, { config: ICE_CONFIG });
-
-      p.on("open", () => {
-        if (state !== "SEARCHING") { p.destroy(); return; }
-        lobbyPeer = p;
-        remoteMsg.textContent = "Waiting for someone to join...";
-        addSysLine(`Waiting in slot ${idx % SLOTS_1V1}...`);
-
-        lobbyPeer.on("connection", (conn) => {
-          hook1v1Peer(conn.peer, conn, null);
-        });
-
-        lobbyPeer.on("call", (call) => {
-          call.answer(outboundStream());
-          const ex = peers.get(call.peer);
-          if (ex) {
-            ex.call = call;
-            call.on("stream", (s) => (remoteVideo.srcObject = s));
-          } else {
-            hook1v1Peer(call.peer, null, call);
-          }
-          setTimeout(() => {
-            if (lobbyPeer) lobbyPeer.disconnect();
-          }, 1200);
-        });
-      });
-
-      p.on("error", (err) => {
-        p.destroy();
-        if (state !== "SEARCHING") return;
-        if (err.type === "unavailable-id") {
-          if (idx + 1 < SLOTS_1V1) {
-            host1v1Slot(idx + 1);
-          } else {
-            // All slots busy; loop back to connecting
-            const candidates = compatibleTargets().sort(() => Math.random() - 0.5);
-            tryConnectList(candidates, 0);
-          }
-        } else {
-          setTimeout(() => host1v1Slot(idx), 800);
-        }
-      });
-    }
-
-    // ==========================================
-    // GROUP CHAT (UP TO 4)
-    // ==========================================
-    function makeGroupCard(peerId, title) {
-      const box = document.createElement("div");
-      box.className = "cam-frame group-extra-cam";
-
-      const v = document.createElement("video");
-      v.autoplay = true;
-      v.playsInline = true;
-
-      const tag = document.createElement("div");
-      tag.className = "nametag";
-      tag.textContent = title;
-
-      box.appendChild(v);
-      box.appendChild(tag);
-      camStrip.appendChild(box);
-      return { box, v, tag };
-    }
-
-    function addGroupPeer(peerId, conn, call) {
-      if (peers.has(peerId)) {
-        const ex = peers.get(peerId);
-        if (conn) ex.conn = conn;
-        if (call) {
-          ex.call = call;
-          call.on("stream", (s) => (ex.vidEl.srcObject = s));
-        }
-        return ex;
-      }
-
-      const ui = makeGroupCard(peerId, "Joining...");
-      const entry = { conn, call, name: "Stranger", cardEl: ui.box, vidEl: ui.v, tagEl: ui.tag };
-      peers.set(peerId, entry);
-
-      if (conn) {
-        conn.on("open", () => {
-          conn.send({
-            type: "g-hello",
-            name: getNick(),
-            others: Array.from(peers.keys()).filter((id) => id !== peerId)
-          });
-        });
-
-        conn.on("data", (d) => {
-          if (!d) return;
-          if (d.type === "g-hello") {
-            entry.name = d.name || "Stranger";
-            entry.tagEl.textContent = entry.name;
-            addSysLine(`${entry.name} hopped in.`);
-            if (Array.isArray(d.others)) {
-              for (const oid of d.others) {
-                if (!peers.has(oid) && oid !== sessionPeer.id && peers.size < 3) {
-                  dialGroupMember(oid);
-                }
-              }
-            }
-          } else if (d.type === "chat") {
-            addChatLine(entry.name, d.text, false);
-          }
-        });
-
-        conn.on("close", () => {
-          addSysLine(`${entry.name} left.`);
-          entry.cardEl.remove();
-          peers.delete(peerId);
+      if (localBus) {
+        localBus.postMessage({
+          type: "tab-looking",
+          from: CLIENT_ID,
+          name: getNick(),
+          myG: myGender.value,
+          wantG: wantGender.value
         });
       }
 
-      if (call) {
-        call.on("stream", (s) => (entry.vidEl.srcObject = s));
-      }
-      return entry;
-    }
+      signal = new SignalClient(handleSignalPacket);
+      signal.subscribe(TOPIC_PREFIX + "lobby/1v1");
+      signal.subscribe(TOPIC_PREFIX + "sig/" + CLIENT_ID);
+      signal.connect(0);
 
-    function dialGroupMember(targetId) {
-      if (!sessionPeer || peers.has(targetId) || peers.size >= 3) return;
-      const conn = sessionPeer.connect(targetId, { reliable: true });
-      const call = sessionPeer.call(targetId, outboundStream());
-      addGroupPeer(targetId, conn, call);
+      const announce = () => {
+        if (state !== "SEARCHING" || !signal) return;
+        signal.publish(TOPIC_PREFIX + "lobby/1v1", {
+          kind: "seek",
+          from: CLIENT_ID,
+          myG: myGender.value,
+          wantG: wantGender.value
+        });
+      };
+
+      setTimeout(announce, 350);
+      searchInterval = setInterval(announce, 1800);
     }
 
     async function beginGroup() {
       mode = "group";
-      dropPeers();
+      dropConnections();
       resetGridUI();
       state = "CONNECTED";
       actionBtn.textContent = "Switch Room";
       actionBtn.className = "retro-btn btn-slate";
       setInputReady(true);
       chatLog.innerHTML = "";
-      addSysLine("Finding an open group room...");
+      addSysLine("Joined group room (up to 4 cameras).");
 
       await grabCamera();
 
-      if (typeof Peer === "undefined") {
-        addSysLine("PeerJS failed to load — check your internet connection.");
-        return;
-      }
+      signal = new SignalClient(handleSignalPacket);
+      signal.subscribe(TOPIC_PREFIX + "lobby/group");
+      signal.subscribe(TOPIC_PREFIX + "sig/" + CLIENT_ID);
+      signal.connect(0);
 
-      sessionPeer = new Peer({ config: ICE_CONFIG });
-      sessionPeer.on("open", () => {
-        sessionPeer.on("connection", (conn) => {
-          if (peers.size >= 3) { conn.close(); return; }
-          addGroupPeer(conn.peer, conn, null);
+      const pingGroup = () => {
+        if (state !== "CONNECTED" || !signal || rtcPeers.size >= 3) return;
+        signal.publish(TOPIC_PREFIX + "lobby/group", {
+          kind: "group-ping",
+          from: CLIENT_ID
         });
-        sessionPeer.on("call", (call) => {
-          if (peers.size >= 3 && !peers.has(call.peer)) { call.close(); return; }
-          call.answer(outboundStream());
-          addGroupPeer(call.peer, null, call);
-        });
+      };
 
-        claimOrJoinRoom(Math.floor(Math.random() * SLOTS_GROUP), 0);
-      });
-    }
-
-    function claimOrJoinRoom(idx, attempts) {
-      if (mode !== "group" || state !== "CONNECTED" || attempts > SLOTS_GROUP * 2) return;
-      const roomNum = (idx % SLOTS_GROUP) + 1;
-      const beaconId = `strngr-group-room-${idx % SLOTS_GROUP}`;
-      const beacon = new Peer(beaconId, { config: ICE_CONFIG });
-
-      beacon.on("open", () => {
-        lobbyPeer = beacon;
-        addSysLine(`You're in Group Room #${roomNum}. Waiting for others...`);
-        lobbyPeer.on("connection", (conn) => {
-          conn.on("open", () => {
-            conn.send({ type: "redirect", hostId: sessionPeer.id });
-            setTimeout(() => conn.close(), 500);
-          });
-        });
-      });
-
-      beacon.on("error", (err) => {
-        beacon.destroy();
-        if (err.type === "unavailable-id") {
-          const c = sessionPeer.connect(beaconId, { reliable: true });
-          let ok = false;
-          const t = setTimeout(() => {
-            if (!ok) {
-              try { c.close(); } catch {}
-              claimOrJoinRoom(idx + 1, attempts + 1);
-            }
-          }, 1600);
-
-          c.on("data", (d) => {
-            if (d && d.type === "redirect" && d.hostId) {
-              ok = true;
-              clearTimeout(t);
-              c.close();
-              addSysLine(`Joined Group Room #${roomNum}!`);
-              dialGroupMember(d.hostId);
-            }
-          });
-          c.on("error", () => {
-            clearTimeout(t);
-            claimOrJoinRoom(idx + 1, attempts + 1);
-          });
-        }
-      });
+      setTimeout(pingGroup, 350);
+      searchInterval = setInterval(pingGroup, 2200);
     }
 
     function sendChat() {
       const txt = msgInput.value.trim();
       if (!txt || state !== "CONNECTED") return;
-      for (const [, p] of peers) {
-        if (p.conn && p.conn.open) p.conn.send({ type: "chat", text: txt });
+
+      if (localPairedId && localBus) {
+        localBus.postMessage({
+          type: "tab-chat",
+          from: CLIENT_ID,
+          to: localPairedId,
+          name: getNick(),
+          text: txt
+        });
       }
+
+      for (const [, p] of rtcPeers) {
+        if (p.dc && p.dc.readyState === "open") {
+          p.dc.send(JSON.stringify({ type: "chat", text: txt }));
+        }
+      }
+
       addChatLine(getNick(), txt, true);
       msgInput.value = "";
     }
