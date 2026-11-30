@@ -1,0 +1,1115 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>strngr.tv - talk to random people</title>
+  <script src="https://unpkg.com/peerjs@1.5.5/dist/peerjs.min.js"></script>
+  <style>
+    :root {
+      --bg: #efede6;
+      --paper: #ffffff;
+      --bar: #e3dfd3;
+      --ink: #191919;
+      --muted: #5a5852;
+      --cyan: #0d98ba;
+      --cyan-dark: #09748f;
+      --slate: #2b3a4a;
+      --red: #c92a2a;
+      --green: #238636;
+      --border: #191919;
+    }
+
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+    }
+
+    body {
+      background: var(--bg);
+      color: var(--ink);
+      font-family: Verdana, Geneva, Tahoma, sans-serif;
+      font-size: 13px;
+      height: 100dvh;
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+    }
+
+    header {
+      height: 48px;
+      background: var(--paper);
+      border-bottom: 2px solid var(--border);
+      padding: 0 14px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      flex-shrink: 0;
+    }
+
+    .left-head {
+      display: flex;
+      align-items: center;
+      gap: 14px;
+    }
+
+    .logo {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      cursor: pointer;
+      user-select: none;
+    }
+
+    .logo-mark {
+      width: 24px;
+      height: 24px;
+      flex-shrink: 0;
+    }
+
+    .logo-text {
+      font-family: Impact, "Arial Black", sans-serif;
+      font-size: 21px;
+      letter-spacing: 0.5px;
+      line-height: 1;
+      transform: skewX(-6deg);
+      display: inline-block;
+    }
+
+    .logo-text .main-word { color: var(--ink); }
+    .logo-text .tld-word {
+      color: var(--cyan);
+      margin-left: 1px;
+    }
+
+    .tagline-small {
+      color: var(--muted);
+      font-size: 11px;
+      border-left: 1px solid #ccc;
+      padding-left: 10px;
+    }
+
+    .nav-tabs {
+      display: flex;
+      gap: 4px;
+    }
+
+    .tab {
+      background: var(--bar);
+      border: 1.5px solid var(--border);
+      padding: 4px 12px;
+      font-family: inherit;
+      font-size: 12px;
+      font-weight: bold;
+      cursor: pointer;
+      color: var(--ink);
+    }
+
+    .tab.active {
+      background: var(--cyan);
+      color: #fff;
+    }
+
+    .status-tag {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      font-size: 11px;
+      background: var(--bg);
+      border: 1px solid #b8b3a6;
+      padding: 3px 8px;
+    }
+
+    .dot {
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      background: var(--green);
+      display: inline-block;
+    }
+
+    #homeView {
+      flex: 1;
+      min-height: 0;
+      width: 100%;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      padding: 16px;
+      overflow-y: auto;
+    }
+
+    #chatView {
+      flex: 1;
+      min-height: 0;
+      width: 100%;
+      display: none;
+      flex-direction: column;
+      padding: 8px;
+      gap: 8px;
+    }
+
+    .window-box {
+      width: 100%;
+      max-width: 490px;
+      background: var(--paper);
+      border: 2px solid var(--border);
+      box-shadow: 4px 4px 0 var(--border);
+    }
+
+    .window-titlebar {
+      background: var(--slate);
+      color: #fff;
+      font-weight: bold;
+      font-size: 12px;
+      padding: 6px 10px;
+      border-bottom: 2px solid var(--border);
+      display: flex;
+      justify-content: space-between;
+    }
+
+    .window-body {
+      padding: 18px;
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+    }
+
+    .rules-box {
+      background: #eef9fc;
+      border: 1px solid #8ec8d8;
+      padding: 9px 13px;
+      font-size: 12px;
+      line-height: 1.5;
+    }
+
+    .rules-box ol {
+      padding-left: 18px;
+    }
+
+    .form-grid {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 10px;
+    }
+
+    .field {
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+    }
+
+    .field.full { grid-column: 1 / -1; }
+
+    label {
+      font-size: 11px;
+      font-weight: bold;
+      color: #333;
+    }
+
+    input[type="text"], select {
+      font-family: inherit;
+      font-size: 13px;
+      padding: 6px 8px;
+      border: 1.5px solid var(--border);
+      background: #fafafa;
+      color: var(--ink);
+      outline: none;
+    }
+
+    input[type="text"]:focus, select:focus {
+      background: #fff;
+      border-color: var(--cyan);
+    }
+
+    .start-actions {
+      display: grid;
+      grid-template-columns: 1.2fr 1fr;
+      gap: 10px;
+      margin-top: 4px;
+    }
+
+    .retro-btn {
+      font-family: inherit;
+      font-size: 13px;
+      font-weight: bold;
+      padding: 10px 12px;
+      border: 2px solid var(--border);
+      box-shadow: 2px 2px 0 var(--border);
+      cursor: pointer;
+      transition: transform 0.05s;
+    }
+
+    .retro-btn:active:not(:disabled) {
+      transform: translate(2px, 2px);
+      box-shadow: none;
+    }
+
+    .retro-btn:disabled {
+      opacity: 0.45;
+      cursor: not-allowed;
+      box-shadow: none;
+    }
+
+    .btn-cyan { background: var(--cyan); color: #fff; }
+    .btn-cyan:hover:not(:disabled) { background: var(--cyan-dark); }
+
+    .btn-slate { background: var(--slate); color: #fff; }
+    .btn-slate:hover:not(:disabled) { background: #1c2733; }
+
+    .btn-neutral { background: var(--bar); color: var(--ink); }
+    .btn-neutral:hover:not(:disabled) { background: #d5d0c2; }
+
+    .btn-red { background: var(--red); color: #fff; }
+    .btn-green { background: var(--green); color: #fff; }
+
+    .tiny-footer {
+      font-size: 11px;
+      color: var(--muted);
+      text-align: center;
+      margin-top: 10px;
+    }
+
+    .cam-strip {
+      flex: 3;
+      min-height: 0;
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 8px;
+    }
+
+    .cam-strip.group-mode {
+      grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+    }
+
+    .cam-frame {
+      position: relative;
+      background: #111;
+      border: 2px solid var(--border);
+      overflow: hidden;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      min-height: 0;
+    }
+
+    .cam-frame video {
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+      background: #0b0b0b;
+    }
+
+    #localVideo.flipped { transform: scaleX(-1); }
+
+    .nametag {
+      position: absolute;
+      top: 6px;
+      left: 6px;
+      background: rgba(25, 25, 25, 0.85);
+      color: #fff;
+      font-size: 11px;
+      font-weight: bold;
+      padding: 2px 7px;
+      border: 1px solid #555;
+    }
+
+    .cam-msg {
+      position: absolute;
+      color: #ddd;
+      background: rgba(0, 0, 0, 0.65);
+      padding: 6px 10px;
+      font-size: 12px;
+      text-align: center;
+    }
+
+    .chat-dock {
+      flex: 2;
+      max-height: 235px;
+      min-height: 165px;
+      background: var(--paper);
+      border: 2px solid var(--border);
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+    }
+
+    #chatLog {
+      flex: 1;
+      padding: 8px 10px;
+      overflow-y: auto;
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+      font-size: 13px;
+      line-height: 1.35;
+    }
+
+    .line-sys {
+      color: var(--muted);
+      font-size: 12px;
+      font-style: italic;
+    }
+
+    .line-chat .ts {
+      font-family: "Courier New", Courier, monospace;
+      font-size: 11px;
+      color: #888;
+      margin-right: 4px;
+    }
+
+    .line-you b { color: var(--cyan-dark); }
+    .line-them b { color: var(--slate); }
+
+    .dock-controls {
+      display: flex;
+      gap: 6px;
+      padding: 6px;
+      background: var(--bar);
+      border-top: 2px solid var(--border);
+      align-items: center;
+    }
+
+    #actionBtn {
+      min-width: 96px;
+      padding: 7px 10px;
+    }
+
+    .mini-btn {
+      padding: 7px 9px;
+      font-size: 12px;
+    }
+
+    #msgInput {
+      flex: 1;
+      padding: 7px 9px;
+      border: 1.5px solid var(--border);
+      font-family: inherit;
+      font-size: 13px;
+      background: #fff;
+    }
+
+    @media (max-width: 640px) {
+      .tagline-small { display: none; }
+      .dock-controls { flex-wrap: wrap; }
+      #msgInput { order: -1; flex-basis: 100%; }
+    }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="left-head">
+      <div class="logo" id="brandHome" aria-label="strngr.tv">
+        <svg class="logo-mark" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6">
+          <path d="M8 4H4v4M16 4h4v4M8 20H4v-4M16 20h4v-4" stroke="#191919" />
+          <rect x="8.5" y="8.5" width="7" height="7" fill="#0d98ba" stroke="#191919" stroke-width="1.8" />
+        </svg>
+        <span class="logo-text"><span class="main-word">strngr</span><span class="tld-word">.tv</span></span>
+      </div>
+      <div class="tagline-small">p2p webcam &amp; text roulette</div>
+      <div class="nav-tabs">
+        <button type="button" class="tab active" id="navHome">Home</button>
+        <button type="button" class="tab" id="navChat">Chat Room</button>
+      </div>
+    </div>
+
+    <div class="status-tag">
+      <span class="dot"></span>
+      <span id="whoamiLabel">You: Stranger</span>
+    </div>
+  </header>
+
+  <section id="homeView">
+    <div class="window-box">
+      <div class="window-titlebar">
+        <span>strngr.tv</span>
+      </div>
+      <div class="window-body">
+        <div class="rules-box">
+          <ol>
+            <li>Be chill and don't be weird.</li>
+            <li>No recording or sharing other people's cams without asking.</li>
+          </ol>
+        </div>
+
+        <div class="form-grid">
+          <div class="field full">
+            <label for="nickInput">Nickname</label>
+            <input type="text" id="nickInput" maxlength="20" placeholder="Stranger" />
+          </div>
+
+          <div class="field">
+            <label for="myGender">I am</label>
+            <select id="myGender">
+              <option value="any">Unspecified</option>
+              <option value="m">Male</option>
+              <option value="f">Female</option>
+              <option value="nb">Non-binary</option>
+            </select>
+          </div>
+
+          <div class="field">
+            <label for="wantGender">Match with (1-on-1)</label>
+            <select id="wantGender">
+              <option value="any">Anyone</option>
+              <option value="m">Male</option>
+              <option value="f">Female</option>
+              <option value="nb">Non-binary</option>
+            </select>
+          </div>
+        </div>
+
+        <div class="start-actions">
+          <button type="button" class="retro-btn btn-cyan" id="go1v1Btn">Start 1-on-1 Video</button>
+          <button type="button" class="retro-btn btn-slate" id="goGroupBtn">Group Room (4 max)</button>
+        </div>
+      </div>
+    </div>
+    <div class="tiny-footer">tip: press Esc twice during a chat to skip to the next person</div>
+  </section>
+
+  <section id="chatView">
+    <div class="cam-strip" id="camStrip">
+      <div class="cam-frame" id="localBox">
+        <video id="localVideo" class="flipped" autoplay muted playsinline></video>
+        <div class="nametag" id="localTag">You</div>
+      </div>
+
+      <div class="cam-frame" id="remoteBox">
+        <video id="remoteVideo" autoplay playsinline></video>
+        <div class="cam-msg" id="remoteMsg">Click "Start" below to connect</div>
+        <div class="nametag" id="remoteTag">Stranger</div>
+      </div>
+    </div>
+
+    <div class="chat-dock">
+      <div id="chatLog">
+        <div class="line-sys">Welcome to strngr.tv. Hit Start or Share Screen whenever you're ready.</div>
+      </div>
+      <div class="dock-controls">
+        <button type="button" class="retro-btn btn-cyan" id="actionBtn">Start</button>
+        <button type="button" class="retro-btn btn-neutral mini-btn" id="screenBtn">Share Screen</button>
+        <button type="button" class="retro-btn btn-neutral mini-btn" id="muteBtn">Mute</button>
+        <input type="text" id="msgInput" placeholder="Type something and hit Enter..." disabled />
+        <button type="button" class="retro-btn btn-neutral mini-btn" id="sendBtn" disabled>Send</button>
+      </div>
+    </div>
+  </section>
+
+  <script>
+    const ICE_CONFIG = {
+      iceServers: [
+        { urls: "stun:stun.l.google.com:19302" },
+        { urls: "stun:stun1.l.google.com:19302" },
+        { urls: "stun:stun.cloudflare.com:3478" }
+      ]
+    };
+
+    const SLOTS_1V1 = 15;
+    const SLOTS_GROUP = 8;
+
+    const navHome = document.getElementById("navHome");
+    const navChat = document.getElementById("navChat");
+    const brandHome = document.getElementById("brandHome");
+    const homeView = document.getElementById("homeView");
+    const chatView = document.getElementById("chatView");
+    const whoamiLabel = document.getElementById("whoamiLabel");
+
+    const nickInput = document.getElementById("nickInput");
+    const myGender = document.getElementById("myGender");
+    const wantGender = document.getElementById("wantGender");
+    const go1v1Btn = document.getElementById("go1v1Btn");
+    const goGroupBtn = document.getElementById("goGroupBtn");
+
+    const camStrip = document.getElementById("camStrip");
+    const localVideo = document.getElementById("localVideo");
+    const localTag = document.getElementById("localTag");
+    const remoteBox = document.getElementById("remoteBox");
+    const remoteVideo = document.getElementById("remoteVideo");
+    const remoteMsg = document.getElementById("remoteMsg");
+    const remoteTag = document.getElementById("remoteTag");
+
+    const chatLog = document.getElementById("chatLog");
+    const actionBtn = document.getElementById("actionBtn");
+    const screenBtn = document.getElementById("screenBtn");
+    const muteBtn = document.getElementById("muteBtn");
+    const msgInput = document.getElementById("msgInput");
+    const sendBtn = document.getElementById("sendBtn");
+
+    let mode = "1v1";
+    let state = "IDLE";
+    let camStream = null;
+    let screenStream = null;
+    let sharingScreen = false;
+    let muted = false;
+
+    let lobbyPeer = null;
+    let sessionPeer = null;
+    const peers = new Map();
+
+    function getNick() {
+      return nickInput.value.trim() || "Stranger";
+    }
+
+    function syncNickDisplay() {
+      const n = getNick();
+      whoamiLabel.textContent = `You: ${n}`;
+      localTag.textContent = `${n} (you)`;
+    }
+
+    nickInput.addEventListener("input", syncNickDisplay);
+
+    function openTab(which) {
+      if (which === "home") {
+        homeView.style.display = "flex";
+        chatView.style.display = "none";
+        navHome.classList.add("active");
+        navChat.classList.remove("active");
+        try { stopAll(); } catch (err) { console.error(err); }
+      } else {
+        syncNickDisplay();
+        chatView.style.display = "flex";
+        homeView.style.display = "none";
+        navChat.classList.add("active");
+        navHome.classList.remove("active");
+      }
+    }
+
+    navHome.addEventListener("click", () => openTab("home"));
+    brandHome.addEventListener("click", () => openTab("home"));
+    navChat.addEventListener("click", () => openTab("chat"));
+
+    function nowStamp() {
+      const d = new Date();
+      return d.toTimeString().slice(0, 5);
+    }
+
+    function addSysLine(text) {
+      const div = document.createElement("div");
+      div.className = "line-sys";
+      div.textContent = text;
+      chatLog.appendChild(div);
+      chatLog.scrollTop = chatLog.scrollHeight;
+    }
+
+    function addChatLine(author, text, isMe) {
+      const div = document.createElement("div");
+      div.className = "line-chat " + (isMe ? "line-you" : "line-them");
+
+      const ts = document.createElement("span");
+      ts.className = "ts";
+      ts.textContent = `[${nowStamp()}]`;
+
+      const b = document.createElement("b");
+      b.textContent = author + ": ";
+
+      div.appendChild(ts);
+      div.appendChild(b);
+      div.appendChild(document.createTextNode(text));
+      chatLog.appendChild(div);
+      chatLog.scrollTop = chatLog.scrollHeight;
+    }
+
+    function setInputReady(ready) {
+      msgInput.disabled = !ready;
+      sendBtn.disabled = !ready;
+    }
+
+    async function grabCamera() {
+      if (camStream) return true;
+      if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+        addSysLine("Camera API unavailable here (use localhost or HTTPS).");
+        return false;
+      }
+      try {
+        camStream = await navigator.mediaDevices.getUserMedia({ video: true, audio: true });
+        localVideo.srcObject = camStream;
+        return true;
+      } catch {
+        addSysLine("Couldn't access camera/mic — check browser permissions.");
+        return false;
+      }
+    }
+
+    async function swapVideoTrack(newTrack) {
+      for (const [, entry] of peers) {
+        if (entry.call && entry.call.peerConnection) {
+          const sender = entry.call.peerConnection
+            .getSenders()
+            .find((s) => s.track && s.track.kind === "video");
+          if (sender) await sender.replaceTrack(newTrack);
+        }
+      }
+    }
+
+    screenBtn.addEventListener("click", async () => {
+      if (!camStream) {
+        const ok = await grabCamera();
+        if (!ok) return;
+      }
+
+      if (!sharingScreen) {
+        try {
+          screenStream = await navigator.mediaDevices.getDisplayMedia({ video: true });
+          const track = screenStream.getVideoTracks()[0];
+          track.onended = () => endScreenShare();
+
+          localVideo.srcObject = screenStream;
+          localVideo.classList.remove("flipped");
+          sharingScreen = true;
+          screenBtn.textContent = "Stop Share";
+          screenBtn.classList.remove("btn-neutral");
+          screenBtn.classList.add("btn-green");
+
+          await swapVideoTrack(track);
+          addSysLine("Screen sharing started.");
+        } catch {}
+      } else {
+        await endScreenShare();
+      }
+    });
+
+    async function endScreenShare() {
+      if (!sharingScreen) return;
+      if (screenStream) {
+        screenStream.getTracks().forEach((t) => t.stop());
+        screenStream = null;
+      }
+      sharingScreen = false;
+      screenBtn.textContent = "Share Screen";
+      screenBtn.classList.remove("btn-green");
+      screenBtn.classList.add("btn-neutral");
+
+      if (camStream) {
+        localVideo.srcObject = camStream;
+        localVideo.classList.add("flipped");
+        const camTrack = camStream.getVideoTracks()[0];
+        if (camTrack) await swapVideoTrack(camTrack);
+      }
+      addSysLine("Stopped screen sharing.");
+    }
+
+    muteBtn.addEventListener("click", () => {
+      if (!camStream) return;
+      muted = !muted;
+      camStream.getAudioTracks().forEach((t) => (t.enabled = !muted));
+      muteBtn.textContent = muted ? "Unmute" : "Mute";
+      muteBtn.classList.toggle("btn-red", muted);
+      muteBtn.classList.toggle("btn-neutral", !muted);
+    });
+
+    function outboundStream() {
+      if (sharingScreen && screenStream) {
+        const mixed = new MediaStream();
+        screenStream.getVideoTracks().forEach((t) => mixed.addTrack(t));
+        if (camStream) camStream.getAudioTracks().forEach((t) => mixed.addTrack(t));
+        return mixed;
+      }
+      return camStream;
+    }
+
+    function resetGridUI() {
+      document.querySelectorAll(".group-extra-cam").forEach((el) => el.remove());
+      if (mode === "1v1") {
+        camStrip.classList.remove("group-mode");
+        remoteBox.style.display = "flex";
+        remoteVideo.srcObject = null;
+        remoteTag.textContent = "Stranger";
+        remoteMsg.style.display = "block";
+        remoteMsg.textContent = "Looking for someone...";
+      } else {
+        camStrip.classList.add("group-mode");
+        remoteBox.style.display = "none";
+      }
+    }
+
+    function dropPeers() {
+      for (const [, p] of peers) {
+        if (p.conn) p.conn.close();
+        if (p.call) p.call.close();
+        if (p.cardEl) p.cardEl.remove();
+      }
+      peers.clear();
+      if (lobbyPeer) { lobbyPeer.destroy(); lobbyPeer = null; }
+      if (sessionPeer) { sessionPeer.destroy(); sessionPeer = null; }
+      remoteVideo.srcObject = null;
+      setInputReady(false);
+    }
+
+    function stopAll() {
+      dropPeers();
+      state = "IDLE";
+      actionBtn.textContent = "Start";
+      actionBtn.className = "retro-btn btn-cyan";
+    }
+
+    function slotPrefix(gMe, gWant) {
+      return `strngr-1v1-${gMe}-${gWant}-slot-`;
+    }
+
+    function matchingPrefixes() {
+      const me = myGender.value;
+      const want = wantGender.value;
+      const all = ["any", "m", "f", "nb"];
+      const list = [];
+
+      for (const hG of all) {
+        if (!(want === "any" || hG === "any" || want === hG)) continue;
+        for (const hW of all) {
+          if (!(hW === "any" || me === "any" || hW === me)) continue;
+          list.push(slotPrefix(hG, hW));
+        }
+      }
+      return list;
+    }
+
+    function hook1v1Peer(peerId, conn, call) {
+      const entry = { conn, call, name: "Stranger" };
+      peers.set(peerId, entry);
+
+      if (conn) {
+        conn.on("open", () => {
+          state = "CONNECTED";
+          actionBtn.textContent = "Next (Esc)";
+          actionBtn.className = "retro-btn btn-neutral";
+          remoteMsg.style.display = "none";
+          setInputReady(true);
+          chatLog.innerHTML = "";
+          conn.send({ type: "hello", name: getNick() });
+          addSysLine("You're connected! Say hi.");
+        });
+
+        conn.on("data", (d) => {
+          if (!d) return;
+          if (d.type === "hello") {
+            entry.name = d.name || "Stranger";
+            remoteTag.textContent = entry.name;
+            addSysLine(`Chatting with ${entry.name}.`);
+          } else if (d.type === "chat") {
+            addChatLine(entry.name, d.text, false);
+          }
+        });
+
+        conn.on("close", () => {
+          if (state === "CONNECTED" || state === "CONFIRM_NEXT") {
+            addSysLine(`${entry.name} disconnected.`);
+            remoteMsg.textContent = `${entry.name} left.`;
+            remoteMsg.style.display = "block";
+            dropPeers();
+            state = "IDLE";
+            actionBtn.textContent = "New Chat";
+            actionBtn.className = "retro-btn btn-cyan";
+          }
+        });
+      }
+
+      if (call) {
+        entry.call = call;
+        call.on("stream", (stream) => {
+          remoteVideo.srcObject = stream;
+        });
+      }
+    }
+
+    async function begin1v1() {
+      mode = "1v1";
+      dropPeers();
+      resetGridUI();
+      state = "SEARCHING";
+      actionBtn.textContent = "Stop";
+      actionBtn.className = "retro-btn btn-red";
+      chatLog.innerHTML = "";
+      addSysLine("Searching for a match...");
+
+      await grabCamera();
+
+      if (typeof Peer === "undefined") {
+        addSysLine("PeerJS failed to load — check your internet connection.");
+        return;
+      }
+
+      const prefixes = matchingPrefixes().sort(() => Math.random() - 0.5);
+      scanHosts(prefixes, 0, 0);
+    }
+
+    function scanHosts(prefixes, pIdx, sIdx) {
+      if (state !== "SEARCHING") return;
+      if (pIdx >= prefixes.length) {
+        host1v1Slot(0);
+        return;
+      }
+
+      const target = prefixes[pIdx] + sIdx;
+      const probe = new Peer({ config: ICE_CONFIG });
+
+      probe.on("open", () => {
+        const conn = probe.connect(target, { reliable: true });
+        let done = false;
+
+        const timer = setTimeout(() => {
+          if (!done) {
+            done = true;
+            probe.destroy();
+            nextScan(prefixes, pIdx, sIdx);
+          }
+        }, 850);
+
+        conn.on("open", () => {
+          done = true;
+          clearTimeout(timer);
+          sessionPeer = probe;
+          const call = sessionPeer.call(target, outboundStream());
+          hook1v1Peer(target, conn, call);
+        });
+
+        conn.on("error", () => {
+          if (!done) {
+            done = true;
+            clearTimeout(timer);
+            probe.destroy();
+            nextScan(prefixes, pIdx, sIdx);
+          }
+        });
+      });
+
+      probe.on("error", () => {
+        probe.destroy();
+        nextScan(prefixes, pIdx, sIdx);
+      });
+    }
+
+    function nextScan(prefixes, pIdx, sIdx) {
+      if (sIdx + 1 < 5) scanHosts(prefixes, pIdx, sIdx + 1);
+      else scanHosts(prefixes, pIdx + 1, 0);
+    }
+
+    function host1v1Slot(idx) {
+      if (state !== "SEARCHING") return;
+      const id = slotPrefix(myGender.value, wantGender.value) + (idx % SLOTS_1V1);
+      const p = new Peer(id, { config: ICE_CONFIG });
+
+      p.on("open", () => {
+        lobbyPeer = p;
+        remoteMsg.textContent = "Waiting for someone to join...";
+
+        lobbyPeer.on("connection", (conn) => hook1v1Peer(conn.peer, conn, null));
+        lobbyPeer.on("call", (call) => {
+          call.answer(outboundStream());
+          const ex = peers.get(call.peer);
+          if (ex) {
+            ex.call = call;
+            call.on("stream", (s) => (remoteVideo.srcObject = s));
+          } else {
+            hook1v1Peer(call.peer, null, call);
+          }
+          setTimeout(() => { if (lobbyPeer) lobbyPeer.disconnect(); }, 1200);
+        });
+      });
+
+      p.on("error", (err) => {
+        p.destroy();
+        if (err.type === "unavailable-id") host1v1Slot(idx + 1);
+        else setTimeout(() => host1v1Slot(idx + 1), 500);
+      });
+    }
+
+    function makeGroupCard(peerId, title) {
+      const box = document.createElement("div");
+      box.className = "cam-frame group-extra-cam";
+
+      const v = document.createElement("video");
+      v.autoplay = true;
+      v.playsInline = true;
+
+      const tag = document.createElement("div");
+      tag.className = "nametag";
+      tag.textContent = title;
+
+      box.appendChild(v);
+      box.appendChild(tag);
+      camStrip.appendChild(box);
+      return { box, v, tag };
+    }
+
+    function addGroupPeer(peerId, conn, call) {
+      if (peers.has(peerId)) {
+        const ex = peers.get(peerId);
+        if (conn) ex.conn = conn;
+        if (call) {
+          ex.call = call;
+          call.on("stream", (s) => (ex.vidEl.srcObject = s));
+        }
+        return ex;
+      }
+
+      const ui = makeGroupCard(peerId, "Joining...");
+      const entry = { conn, call, name: "Stranger", cardEl: ui.box, vidEl: ui.v, tagEl: ui.tag };
+      peers.set(peerId, entry);
+
+      if (conn) {
+        conn.on("open", () => {
+          conn.send({
+            type: "g-hello",
+            name: getNick(),
+            others: Array.from(peers.keys()).filter((id) => id !== peerId)
+          });
+        });
+
+        conn.on("data", (d) => {
+          if (!d) return;
+          if (d.type === "g-hello") {
+            entry.name = d.name || "Stranger";
+            entry.tagEl.textContent = entry.name;
+            addSysLine(`${entry.name} hopped in.`);
+            if (Array.isArray(d.others)) {
+              for (const oid of d.others) {
+                if (!peers.has(oid) && oid !== sessionPeer.id && peers.size < 3) {
+                  dialGroupMember(oid);
+                }
+              }
+            }
+          } else if (d.type === "chat") {
+            addChatLine(entry.name, d.text, false);
+          }
+        });
+
+        conn.on("close", () => {
+          addSysLine(`${entry.name} left.`);
+          entry.cardEl.remove();
+          peers.delete(peerId);
+        });
+      }
+
+      if (call) {
+        call.on("stream", (s) => (entry.vidEl.srcObject = s));
+      }
+      return entry;
+    }
+
+    function dialGroupMember(targetId) {
+      if (!sessionPeer || peers.has(targetId) || peers.size >= 3) return;
+      const conn = sessionPeer.connect(targetId, { reliable: true });
+      const call = sessionPeer.call(targetId, outboundStream());
+      addGroupPeer(targetId, conn, call);
+    }
+
+    async function beginGroup() {
+      mode = "group";
+      dropPeers();
+      resetGridUI();
+      state = "CONNECTED";
+      actionBtn.textContent = "Switch Room";
+      actionBtn.className = "retro-btn btn-slate";
+      setInputReady(true);
+      chatLog.innerHTML = "";
+      addSysLine("Finding an open group room...");
+
+      await grabCamera();
+
+      if (typeof Peer === "undefined") {
+        addSysLine("PeerJS failed to load — check your internet connection.");
+        return;
+      }
+
+      sessionPeer = new Peer({ config: ICE_CONFIG });
+      sessionPeer.on("open", () => {
+        sessionPeer.on("connection", (conn) => {
+          if (peers.size >= 3) { conn.close(); return; }
+          addGroupPeer(conn.peer, conn, null);
+        });
+        sessionPeer.on("call", (call) => {
+          if (peers.size >= 3 && !peers.has(call.peer)) { call.close(); return; }
+          call.answer(outboundStream());
+          addGroupPeer(call.peer, null, call);
+        });
+
+        claimOrJoinRoom(Math.floor(Math.random() * SLOTS_GROUP));
+      });
+    }
+
+    function claimOrJoinRoom(idx) {
+      if (mode !== "group" || state !== "CONNECTED") return;
+      const roomNum = (idx % SLOTS_GROUP) + 1;
+      const beaconId = `strngr-group-room-${idx % SLOTS_GROUP}`;
+      const beacon = new Peer(beaconId, { config: ICE_CONFIG });
+
+      beacon.on("open", () => {
+        lobbyPeer = beacon;
+        addSysLine(`You're in Group Room #${roomNum}. Waiting for others...`);
+        lobbyPeer.on("connection", (conn) => {
+          conn.on("open", () => {
+            conn.send({ type: "redirect", hostId: sessionPeer.id });
+            setTimeout(() => conn.close(), 500);
+          });
+        });
+      });
+
+      beacon.on("error", (err) => {
+        beacon.destroy();
+        if (err.type === "unavailable-id") {
+          const c = sessionPeer.connect(beaconId, { reliable: true });
+          let ok = false;
+          const t = setTimeout(() => {
+            if (!ok) { c.close(); claimOrJoinRoom(idx + 1); }
+          }, 1400);
+
+          c.on("data", (d) => {
+            if (d && d.type === "redirect" && d.hostId) {
+              ok = true;
+              clearTimeout(t);
+              c.close();
+              addSysLine(`Joined Group Room #${roomNum}!`);
+              dialGroupMember(d.hostId);
+            }
+          });
+          c.on("error", () => { clearTimeout(t); claimOrJoinRoom(idx + 1); });
+        }
+      });
+    }
+
+    function sendChat() {
+      const txt = msgInput.value.trim();
+      if (!txt || state !== "CONNECTED") return;
+      for (const [, p] of peers) {
+        if (p.conn && p.conn.open) p.conn.send({ type: "chat", text: txt });
+      }
+      addChatLine(getNick(), txt, true);
+      msgInput.value = "";
+    }
+
+    go1v1Btn.addEventListener("click", () => { openTab("chat"); begin1v1(); });
+    goGroupBtn.addEventListener("click", () => { openTab("chat"); beginGroup(); });
+
+    actionBtn.addEventListener("click", () => {
+      if (mode === "group") { beginGroup(); return; }
+
+      if (state === "IDLE") {
+        begin1v1();
+      } else if (state === "SEARCHING") {
+        stopAll();
+        remoteMsg.textContent = "Stopped.";
+        addSysLine("Search stopped.");
+      } else if (state === "CONNECTED") {
+        state = "CONFIRM_NEXT";
+        actionBtn.textContent = "Really? (Esc)";
+        actionBtn.className = "retro-btn btn-red";
+      } else if (state === "CONFIRM_NEXT") {
+        begin1v1();
+      }
+    });
+
+    sendBtn.addEventListener("click", sendChat);
+    msgInput.addEventListener("keydown", (e) => {
+      if (e.key === "Enter") sendChat();
+      if (e.key === "Escape") actionBtn.click();
+    });
+    document.addEventListener("keydown", (e) => {
+      if (e.key === "Escape" && chatView.style.display === "flex" && document.activeElement !== msgInput) {
+        actionBtn.click();
+      }
+    });
+  </script>
+</body>
+</html>
