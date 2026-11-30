@@ -507,8 +507,8 @@
       ]
     };
 
-    const SLOTS_1V1 = 15;
-    const SLOTS_GROUP = 8;
+    const SLOTS_1V1 = 8;
+    const SLOTS_GROUP = 6;
 
     const navHome = document.getElementById("navHome");
     const navChat = document.getElementById("navChat");
@@ -628,7 +628,7 @@
         localVideo.srcObject = camStream;
         return true;
       } catch {
-        addSysLine("Couldn't access camera/mic — check browser permissions.");
+        addSysLine("No camera/mic found or permission blocked — you can still text or share screen.");
         return false;
       }
     }
@@ -645,11 +645,6 @@
     }
 
     screenBtn.addEventListener("click", async () => {
-      if (!camStream) {
-        const ok = await grabCamera();
-        if (!ok) return;
-      }
-
       if (!sharingScreen) {
         try {
           screenStream = await navigator.mediaDevices.getDisplayMedia({ video: true });
@@ -687,6 +682,8 @@
         localVideo.classList.add("flipped");
         const camTrack = camStream.getVideoTracks()[0];
         if (camTrack) await swapVideoTrack(camTrack);
+      } else {
+        localVideo.srcObject = null;
       }
       addSysLine("Stopped screen sharing.");
     }
@@ -707,7 +704,7 @@
         if (camStream) camStream.getAudioTracks().forEach((t) => mixed.addTrack(t));
         return mixed;
       }
-      return camStream;
+      return camStream || new MediaStream();
     }
 
     function resetGridUI() {
@@ -745,24 +742,29 @@
       actionBtn.className = "retro-btn btn-cyan";
     }
 
-    function slotPrefix(gMe, gWant) {
-      return `strngr-1v1-${gMe}-${gWant}-slot-`;
+    // ==========================================
+    // 1-ON-1 MATCHMAKING (SINGLE PEER PER SEARCH)
+    // ==========================================
+    function slotIdFor(gMe, gWant, idx) {
+      return `strngr-1v1-${gMe}-${gWant}-s${idx % SLOTS_1V1}`;
     }
 
-    function matchingPrefixes() {
+    function compatibleTargets() {
       const me = myGender.value;
       const want = wantGender.value;
       const all = ["any", "m", "f", "nb"];
-      const list = [];
+      const ids = [];
 
       for (const hG of all) {
         if (!(want === "any" || hG === "any" || want === hG)) continue;
         for (const hW of all) {
           if (!(hW === "any" || me === "any" || hW === me)) continue;
-          list.push(slotPrefix(hG, hW));
+          for (let i = 0; i < SLOTS_1V1; i++) {
+            ids.push(slotIdFor(hG, hW, i));
+          }
         }
       }
-      return list;
+      return ids;
     }
 
     function hook1v1Peer(peerId, conn, call) {
@@ -830,71 +832,77 @@
         return;
       }
 
-      const prefixes = matchingPrefixes().sort(() => Math.random() - 0.5);
-      scanHosts(prefixes, 0, 0);
+      // Create ONE caller peer first and try connecting to compatible host slots
+      sessionPeer = new Peer({ config: ICE_CONFIG });
+      let startedSearch = false;
+
+      sessionPeer.on("error", (err) => {
+        if (err && err.type === "peer-unavailable") return;
+        addSysLine(`Signaling notice (${err.type || "error"}) — retrying...`);
+      });
+
+      sessionPeer.on("open", () => {
+        if (startedSearch || state !== "SEARCHING") return;
+        startedSearch = true;
+
+        const candidates = compatibleTargets().sort(() => Math.random() - 0.5);
+        tryConnectList(candidates, 0);
+      });
     }
 
-    function scanHosts(prefixes, pIdx, sIdx) {
-      if (state !== "SEARCHING") return;
-      if (pIdx >= prefixes.length) {
+    function tryConnectList(list, idx) {
+      if (state !== "SEARCHING" || !sessionPeer || sessionPeer.destroyed) return;
+
+      // Checked compatible slots -> host our own slot and wait for someone to connect
+      if (idx >= list.length) {
         host1v1Slot(0);
         return;
       }
 
-      const target = prefixes[pIdx] + sIdx;
-      const probe = new Peer({ config: ICE_CONFIG });
+      const targetId = list[idx];
+      const conn = sessionPeer.connect(targetId, { reliable: true });
+      let matched = false;
 
-      probe.on("open", () => {
-        const conn = probe.connect(target, { reliable: true });
-        let done = false;
+      const timer = setTimeout(() => {
+        if (!matched && state === "SEARCHING") {
+          try { conn.close(); } catch {}
+          tryConnectList(list, idx + 1);
+        }
+      }, 1500);
 
-        const timer = setTimeout(() => {
-          if (!done) {
-            done = true;
-            probe.destroy();
-            nextScan(prefixes, pIdx, sIdx);
-          }
-        }, 850);
+      conn.on("open", () => {
+        if (matched || state !== "SEARCHING") return;
+        matched = true;
+        clearTimeout(timer);
+        const call = sessionPeer.call(targetId, outboundStream());
+        hook1v1Peer(targetId, conn, call);
+      });
 
-        conn.on("open", () => {
-          done = true;
+      conn.on("error", () => {
+        if (!matched && state === "SEARCHING") {
           clearTimeout(timer);
-          sessionPeer = probe;
-          const call = sessionPeer.call(target, outboundStream());
-          hook1v1Peer(target, conn, call);
-        });
-
-        conn.on("error", () => {
-          if (!done) {
-            done = true;
-            clearTimeout(timer);
-            probe.destroy();
-            nextScan(prefixes, pIdx, sIdx);
-          }
-        });
+          tryConnectList(list, idx + 1);
+        }
       });
-
-      probe.on("error", () => {
-        probe.destroy();
-        nextScan(prefixes, pIdx, sIdx);
-      });
-    }
-
-    function nextScan(prefixes, pIdx, sIdx) {
-      if (sIdx + 1 < 5) scanHosts(prefixes, pIdx, sIdx + 1);
-      else scanHosts(prefixes, pIdx + 1, 0);
     }
 
     function host1v1Slot(idx) {
       if (state !== "SEARCHING") return;
-      const id = slotPrefix(myGender.value, wantGender.value) + (idx % SLOTS_1V1);
-      const p = new Peer(id, { config: ICE_CONFIG });
+      if (lobbyPeer) { lobbyPeer.destroy(); lobbyPeer = null; }
+
+      const mySlotId = slotIdFor(myGender.value, wantGender.value, idx);
+      const p = new Peer(mySlotId, { config: ICE_CONFIG });
 
       p.on("open", () => {
+        if (state !== "SEARCHING") { p.destroy(); return; }
         lobbyPeer = p;
         remoteMsg.textContent = "Waiting for someone to join...";
+        addSysLine(`Waiting in slot ${idx % SLOTS_1V1}...`);
 
-        lobbyPeer.on("connection", (conn) => hook1v1Peer(conn.peer, conn, null));
+        lobbyPeer.on("connection", (conn) => {
+          hook1v1Peer(conn.peer, conn, null);
+        });
+
         lobbyPeer.on("call", (call) => {
           call.answer(outboundStream());
           const ex = peers.get(call.peer);
@@ -904,17 +912,32 @@
           } else {
             hook1v1Peer(call.peer, null, call);
           }
-          setTimeout(() => { if (lobbyPeer) lobbyPeer.disconnect(); }, 1200);
+          setTimeout(() => {
+            if (lobbyPeer) lobbyPeer.disconnect();
+          }, 1200);
         });
       });
 
       p.on("error", (err) => {
         p.destroy();
-        if (err.type === "unavailable-id") host1v1Slot(idx + 1);
-        else setTimeout(() => host1v1Slot(idx + 1), 500);
+        if (state !== "SEARCHING") return;
+        if (err.type === "unavailable-id") {
+          if (idx + 1 < SLOTS_1V1) {
+            host1v1Slot(idx + 1);
+          } else {
+            // All slots busy; loop back to connecting
+            const candidates = compatibleTargets().sort(() => Math.random() - 0.5);
+            tryConnectList(candidates, 0);
+          }
+        } else {
+          setTimeout(() => host1v1Slot(idx), 800);
+        }
       });
     }
 
+    // ==========================================
+    // GROUP CHAT (UP TO 4)
+    // ==========================================
     function makeGroupCard(peerId, title) {
       const box = document.createElement("div");
       box.className = "cam-frame group-extra-cam";
@@ -1025,12 +1048,12 @@
           addGroupPeer(call.peer, null, call);
         });
 
-        claimOrJoinRoom(Math.floor(Math.random() * SLOTS_GROUP));
+        claimOrJoinRoom(Math.floor(Math.random() * SLOTS_GROUP), 0);
       });
     }
 
-    function claimOrJoinRoom(idx) {
-      if (mode !== "group" || state !== "CONNECTED") return;
+    function claimOrJoinRoom(idx, attempts) {
+      if (mode !== "group" || state !== "CONNECTED" || attempts > SLOTS_GROUP * 2) return;
       const roomNum = (idx % SLOTS_GROUP) + 1;
       const beaconId = `strngr-group-room-${idx % SLOTS_GROUP}`;
       const beacon = new Peer(beaconId, { config: ICE_CONFIG });
@@ -1052,8 +1075,11 @@
           const c = sessionPeer.connect(beaconId, { reliable: true });
           let ok = false;
           const t = setTimeout(() => {
-            if (!ok) { c.close(); claimOrJoinRoom(idx + 1); }
-          }, 1400);
+            if (!ok) {
+              try { c.close(); } catch {}
+              claimOrJoinRoom(idx + 1, attempts + 1);
+            }
+          }, 1600);
 
           c.on("data", (d) => {
             if (d && d.type === "redirect" && d.hostId) {
@@ -1064,7 +1090,10 @@
               dialGroupMember(d.hostId);
             }
           });
-          c.on("error", () => { clearTimeout(t); claimOrJoinRoom(idx + 1); });
+          c.on("error", () => {
+            clearTimeout(t);
+            claimOrJoinRoom(idx + 1, attempts + 1);
+          });
         }
       });
     }
